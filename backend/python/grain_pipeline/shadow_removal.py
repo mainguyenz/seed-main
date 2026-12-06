@@ -8,25 +8,17 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
 from typing import Any
-
-# Ensure UTF-8 console output on Windows to prevent UnicodeEncodeError
-if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
-    try:
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
 import cv2
 import numpy as np
 
 from .config import bool_param, float_param, int_param
+
+
+def _log(message: str) -> None:
+    """Write diagnostic logs to stderr so stdout JSON output is never contaminated."""
+    print(message, file=sys.stderr)
 
 
 def is_gui_available() -> bool:
@@ -79,7 +71,7 @@ def detect_shadow_auto(
         (shadow_mask, grain_mask, dark_mask) - each uint8 with values 0 or 255.
     """
     if hsv_grain_lower is None:
-        hsv_grain_lower = np.array([5, 0, 30], dtype=np.uint8)
+        hsv_grain_lower = np.array([5, 25, 30], dtype=np.uint8)
     if hsv_grain_upper is None:
         hsv_grain_upper = np.array([40, 255, 255], dtype=np.uint8)
 
@@ -332,17 +324,17 @@ class MaskEditor:
             while True:
                 # Check if window was closed by the user
                 if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
-                    print("-> Cua so da duoc dong. Xac nhan mat na hien tai.")
+                    _log("-> Cua so da duoc dong. Xac nhan mat na hien tai.")
                     break
 
                 cv2.imshow(window_name, self.render())
                 key = cv2.waitKey(16) & 0xFF
 
                 if key in (13, 32):  # Enter or Space
-                    print("-> Da xac nhan mat na chinh sua bang tay.")
+                    _log("-> Da xac nhan mat na chinh sua bang tay.")
                     break
                 elif key == 27:  # Esc
-                    print("-> Da thoat che do chinh tay (giu nguyen mat na hien tai).")
+                    _log("-> Da thoat che do chinh tay (giu nguyen mat na hien tai).")
                     break
                 elif key == ord('['):
                     self.brush = max(1, self.brush - 2)
@@ -350,10 +342,10 @@ class MaskEditor:
                     self.brush = min(500, self.brush + 2)
                 elif key in (ord('r'), ord('R')):
                     self.mask[:] = self.init_mask_backup
-                    print("-> Da khoi phuc lai mat na tu dong ban dau.")
+                    _log("-> Da khoi phuc lai mat na tu dong ban dau.")
                 elif key in (ord('c'), ord('C')):
                     self.mask.fill(0)
-                    print("-> Da xoa sach toan bo mat na bong.")
+                    _log("-> Da xoa sach toan bo mat na bong.")
         finally:
             cv2.destroyAllWindows()
 
@@ -411,11 +403,24 @@ def remove_shadow(
     hsv_f = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
     h, s, v = cv2.split(hsv_f)
 
-    # Local background luminance estimation
+    # Multi-scale local background luminance estimation (low RAM & fast)
+    h_orig, w_orig = v.shape[:2]
     k = max(3, blur_ksize | 1)
-    kernel_morph = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-    v_bg = cv2.morphologyEx(v, cv2.MORPH_CLOSE, kernel_morph)
-    v_bg = cv2.GaussianBlur(v_bg, (0, 0), sigmaX=k / 6.0)
+    scale = min(1.0, 480.0 / max(1, max(h_orig, w_orig)))
+    if scale < 0.9:
+        small_w = max(16, int(round(w_orig * scale)))
+        small_h = max(16, int(round(h_orig * scale)))
+        v_small = cv2.resize(v, (small_w, small_h), interpolation=cv2.INTER_AREA)
+        k_small = max(3, int(round(k * scale)) | 1)
+        kernel_morph = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_small, k_small))
+        v_bg_small = cv2.morphologyEx(v_small, cv2.MORPH_CLOSE, kernel_morph)
+        v_bg_small = cv2.GaussianBlur(v_bg_small, (0, 0), sigmaX=max(1.0, k_small / 6.0))
+        v_bg = cv2.resize(v_bg_small, (w_orig, h_orig), interpolation=cv2.INTER_LINEAR)
+        del v_small, v_bg_small
+    else:
+        kernel_morph = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        v_bg = cv2.morphologyEx(v, cv2.MORPH_CLOSE, kernel_morph)
+        v_bg = cv2.GaussianBlur(v_bg, (0, 0), sigmaX=k / 6.0)
 
     # Gain multiplier
     eps = 1e-3
@@ -424,9 +429,12 @@ def remove_shadow(
 
     v_out = v.copy()
     v_out[mask > 0] = v_new[mask > 0]
+    del v_bg, gain, v_new
 
     hsv_out = cv2.merge([h, s, v_out]).astype(np.uint8)
+    del h, s, v_out, hsv_f
     result_bgr = cv2.cvtColor(hsv_out, cv2.COLOR_HSV2BGR)
+    del hsv_out
 
     # Gaussian feathering to prevent sharp border artifacts
     if feather > 0:
@@ -436,6 +444,7 @@ def remove_shadow(
             result_bgr.astype(np.float32) * mask_f
             + image_bgr.astype(np.float32) * (1.0 - mask_f)
         )
+        del mask_f
         return np.clip(blended, 0, 255).astype(np.uint8)
 
     return result_bgr
@@ -473,6 +482,7 @@ def detect_and_remove_shadow(
     if params is None:
         params = {}
 
+    threshold_pct = float_param(params, "shadowThresholdPct", 0.5, 0.01, 50.0)
     blur_ksize = int_param(params, "shadowBlurKsize", 5, 3, 31)
     morph_ksize = int_param(params, "shadowMorphKsize", 5, 3, 31)
     shadow_blur_ksize = int_param(params, "shadowRemovalBlurKsize", 61, 3, 201)
@@ -482,8 +492,13 @@ def detect_and_remove_shadow(
     if interactive is None:
         interactive = bool_param(params, "interactiveShadowRemoval")
 
+    if rgb is None or rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.size == 0:
+        raise ValueError("rgb must be a non-empty 3-channel RGB image.")
+
+    rgb_u8 = np.ascontiguousarray(rgb, dtype=np.uint8)
+
     # 1. Convert RGB -> BGR for OpenCV
-    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    bgr = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2BGR)
 
     # 2. Bước 1: Khử bóng bằng máy (HSV + Otsu tự động)
     auto_mask, grain_mask, dark_mask = detect_shadow_auto(
@@ -493,24 +508,27 @@ def detect_and_remove_shadow(
     )
     auto_shadow_pct = float(auto_mask.mean() / 255.0 * 100.0)
     grain_pct = float(grain_mask.mean() / 255.0 * 100.0)
-    print(f"[Shadow Removal] May tu dong phat hien: Hat lua={grain_pct:.1f}% | Vung toi={dark_mask.mean() / 255.0 * 100.0:.1f}% | Bong={auto_shadow_pct:.1f}%")
+    _log(
+        f"[Shadow Removal] May tu dong phat hien: Hat lua={grain_pct:.1f}% | "
+        f"Vung toi={dark_mask.mean() / 255.0 * 100.0:.1f}% | Bong={auto_shadow_pct:.1f}%"
+    )
 
     # 3. Bước 2: Chỉnh sửa thủ công bằng tay (MaskEditor) nếu được kích hoạt
     manual_edited = False
     if interactive:
         if is_gui_available():
-            print("\n[MaskEditor] Dang mo trinh chinh sua mat na bong bang tay...")
-            print("  - Chuot trai: Ve them bong (mau tim)")
-            print("  - Chuot phai: Xoa vung bong bi nhan nham")
-            print("  - Con lan chuot / Ctrl+Lan: Pan / Zoom anh")
-            print("  - Phim [ va ]: Thay doi kich thuoc co")
-            print("  - Phim R: Reset ve mat na tu dong ban dau")
-            print("  - Nhan ENTER hoac SPACE tren cua so anh khi hoan tat de tiep tuc xu ly.")
+            _log("\n[MaskEditor] Dang mo trinh chinh sua mat na bong bang tay...")
+            _log("  - Chuot trai: Ve them bong (mau tim)")
+            _log("  - Chuot phai: Xoa vung bong bi nhan nham")
+            _log("  - Con lan chuot / Ctrl+Lan: Pan / Zoom anh")
+            _log("  - Phim [ va ]: Thay doi kich thuoc co")
+            _log("  - Phim R: Reset ve mat na tu dong ban dau")
+            _log("  - Nhan ENTER hoac SPACE tren cua so anh khi hoan tat de tiep tuc xu ly.")
             editor = MaskEditor(bgr, auto_mask)
             chosen_mask = editor.run("Chinh sua mat na bong (MaskEditor)")
             manual_edited = True
         else:
-            print("[Shadow Removal] Khong tim thay giao dien GUI (headless), tu dong su dung ket qua may.")
+            _log("[Shadow Removal] Khong tim thay giao dien GUI (headless), tu dong su dung ket qua may.")
             chosen_mask = auto_mask
     else:
         chosen_mask = auto_mask
@@ -519,9 +537,10 @@ def detect_and_remove_shadow(
     kernel_dilate = np.ones((5, 5), np.uint8)
     final_mask = cv2.dilate(chosen_mask, kernel_dilate, iterations=1)
     final_shadow_pct = float(final_mask.mean() / 255.0 * 100.0)
+    shadow_detected = final_shadow_pct >= threshold_pct or (manual_edited and final_shadow_pct > 0.05)
 
     # 4. Bước 3: Khử bóng và trả về ảnh không có bóng
-    if final_shadow_pct > 0.05:
+    if shadow_detected:
         removed_bgr = remove_shadow(
             bgr,
             final_mask,
@@ -531,19 +550,86 @@ def detect_and_remove_shadow(
         )
         removed_rgb = cv2.cvtColor(removed_bgr, cv2.COLOR_BGR2RGB)
         applied = True
-        print(f"[Shadow Removal] Da khu bong thanh cong ({final_shadow_pct:.1f}% dien tich). Tra ve anh sach bong.")
+        reason = f"shadow_detected_and_removed_{final_shadow_pct:.2f}pct"
+        _log(f"[Shadow Removal] Da khu bong thanh cong ({final_shadow_pct:.1f}% dien tich). Tra ve anh sach bong.")
     else:
-        removed_rgb = rgb.copy()
+        removed_rgb = rgb_u8.copy()
         applied = False
-        print("[Shadow Removal] Vung bong < 0.05%, giu nguyen anh goc.")
+        reason = f"no_shadow_detected_{final_shadow_pct:.2f}pct"
+        _log(f"[Shadow Removal] Vung bong ({final_shadow_pct:.2f}%) < {threshold_pct}%, giu nguyen anh goc.")
 
     stats = {
         "enabled": True,
+        "shadow_detected": bool(shadow_detected),
         "applied": applied,
         "manual_edited": manual_edited,
         "shadow_pct": round(final_shadow_pct, 2),
         "auto_shadow_pct": round(auto_shadow_pct, 2),
         "grain_pct": round(grain_pct, 2),
+        "threshold_pct": threshold_pct,
+        "reason": reason,
     }
 
     return removed_rgb, final_mask, stats
+
+
+def apply_shadow_removal_step(
+    rgb: np.ndarray,
+    params: dict | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, dict]:
+    """Safe, non-intrusive Stage-0 pipeline hook for optional shadow removal.
+
+    - When ``enableShadowRemoval`` is False (default), returns ``rgb`` untouched
+      with zero copy and zero effect on downstream grain counting.
+    - When ``enableShadowRemoval`` is True, runs automatic shadow detection and
+      removal; if no significant shadow is found or any error occurs, cleanly
+      falls back to the original ``rgb`` without interrupting the pipeline.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray | None, dict]
+        (output_rgb_for_pipeline, shadow_removed_rgb_or_none, stats_dict)
+    """
+    if params is None:
+        params = {}
+
+    if not bool_param(params, "enableShadowRemoval"):
+        return (
+            rgb,
+            None,
+            {
+                "enabled": False,
+                "shadow_detected": False,
+                "applied": False,
+                "shadow_pct": 0.0,
+                "reason": "disabled",
+            },
+        )
+
+    try:
+        cleaned_rgb, _shadow_mask, stats = detect_and_remove_shadow(
+            rgb,
+            params=params,
+        )
+        if (
+            stats.get("applied")
+            and isinstance(cleaned_rgb, np.ndarray)
+            and cleaned_rgb.shape == rgb.shape
+            and cleaned_rgb.dtype == np.uint8
+        ):
+            return cleaned_rgb, cleaned_rgb, stats
+        return rgb, None, stats
+    except Exception as exc:
+        _log(f"[Shadow Removal] Loi xu ly, fallback ve anh goc: {exc}")
+        return (
+            rgb,
+            None,
+            {
+                "enabled": True,
+                "shadow_detected": False,
+                "applied": False,
+                "shadow_pct": 0.0,
+                "error": str(exc),
+                "reason": "error_fallback_to_original",
+            },
+        )
