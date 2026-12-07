@@ -22,6 +22,13 @@ import { StatCard } from '@/components/grain/StatCard.jsx';
 import { useLanguage } from '@/i18n.jsx';
 import { saveGuestRun, updateGuestRunResult } from '@/utils/guestRuns.js';
 
+const dataUriForBase64 = (base64) => {
+  if (!base64) return '';
+  if (base64.startsWith('data:')) return base64;
+  const mime = base64.startsWith('/9j/') ? 'image/jpeg' : 'image/png';
+  return `data:${mime};base64,${base64}`;
+};
+
 const emptyCalibration = { start: null, end: null, referenceMm: '' };
 const DETECTED_REFERENCE_MM = 23;
 const MAX_IMAGE_SIDE = 1600;
@@ -429,7 +436,7 @@ export default function DashboardPage() {
   };
   const activePreview = previewImages[previewMode] || result?.overlay_png_base64;
   const displayImage = activePreview
-    ? `data:image/png;base64,${activePreview}`
+    ? dataUriForBase64(activePreview)
     : previewUrl;
   const calibrationImage = Boolean(previewUrl && (!activePreview || calibrationPreviewRequested));
   const useRobustStats = summary?.qc?.robust_used_for_reporting !== false;
@@ -836,7 +843,7 @@ const loadImageData = (base64) => new Promise((resolve) => {
     resolve(context.getImageData(0, 0, canvas.width, canvas.height));
   };
   image.onerror = () => resolve(null);
-  image.src = `data:image/png;base64,${base64}`;
+  image.src = dataUriForBase64(base64);
 });
 
 const imageDataToBase64 = (imageData) => {

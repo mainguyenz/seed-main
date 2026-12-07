@@ -6,6 +6,8 @@ and smooth luminance lifting (morphological closing background estimation + Gaus
 """
 from __future__ import annotations
 
+import base64
+import gc
 import os
 import sys
 from typing import Any
@@ -436,18 +438,33 @@ def remove_shadow(
     result_bgr = cv2.cvtColor(hsv_out, cv2.COLOR_HSV2BGR)
     del hsv_out
 
-    # Gaussian feathering to prevent sharp border artifacts
+    # Gaussian feathering to prevent sharp border artifacts (low-RAM channel-by-channel)
     if feather > 0:
-        mask_f = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), sigmaX=float(feather)) / 255.0
-        mask_f = mask_f[..., np.newaxis]
-        blended = (
-            result_bgr.astype(np.float32) * mask_f
-            + image_bgr.astype(np.float32) * (1.0 - mask_f)
-        )
-        del mask_f
-        return np.clip(blended, 0, 255).astype(np.uint8)
+        mask_f = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), sigmaX=float(feather))
+        mask_f *= (1.0 / 255.0)
+        inv_mask_f = 1.0 - mask_f
+        blended = np.empty_like(image_bgr)
+        for ch in range(3):
+            channel_val = result_bgr[:, :, ch].astype(np.float32) * mask_f
+            channel_val += image_bgr[:, :, ch].astype(np.float32) * inv_mask_f
+            np.clip(channel_val, 0.0, 255.0, out=channel_val)
+            blended[:, :, ch] = channel_val.astype(np.uint8)
+        del mask_f, inv_mask_f, result_bgr
+        return blended
 
     return result_bgr
+
+
+def encode_shadow_preview_base64(rgb: np.ndarray, quality: int = 88) -> str:
+    """Encode shadow-removed RGB preview as compact JPEG base64 (~10x smaller than PNG)."""
+    if rgb is None or rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.size == 0:
+        return ""
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    ok, buffer = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    del bgr
+    if not ok:
+        return ""
+    return base64.b64encode(buffer.tobytes()).decode("ascii")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -611,6 +628,8 @@ def apply_shadow_removal_step(
             rgb,
             params=params,
         )
+        del _shadow_mask
+        gc.collect()
         if (
             stats.get("applied")
             and isinstance(cleaned_rgb, np.ndarray)

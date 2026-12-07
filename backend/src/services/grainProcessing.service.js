@@ -12,6 +12,29 @@ const backendRoot = path.resolve(__dirname, '..', '..');
 const workerScript = path.join(backendRoot, 'python', 'analyze_grains.py');
 
 const PYTHON_TIMEOUT_MS = parseInt(process.env.GRAIN_PROCESS_TIMEOUT_MS || '300000', 10);
+const MAX_CONCURRENT_WORKERS = Math.max(1, parseInt(process.env.GRAIN_MAX_CONCURRENT_WORKERS || '1', 10));
+
+let activeWorkers = 0;
+const workerQueue = [];
+
+const enqueueWorkerTask = (task) => new Promise((resolve, reject) => {
+  const run = () => {
+    activeWorkers += 1;
+    Promise.resolve()
+      .then(task)
+      .then(resolve, reject)
+      .finally(() => {
+        activeWorkers -= 1;
+        const next = workerQueue.shift();
+        if (next) next();
+      });
+  };
+  if (activeWorkers < MAX_CONCURRENT_WORKERS) {
+    run();
+  } else {
+    workerQueue.push(run);
+  }
+});
 
 const requestOverrideFields = new Set([
   ...Object.keys(grainDefaultParams),
@@ -38,7 +61,7 @@ export const analyzeGrainImageBuffer = async ({ filePath, buffer, originalName, 
     }
 
     const normalized = normalizeGrainParams(params);
-    const payload = await runPythonWorker(targetPath, normalized);
+    const payload = await enqueueWorkerTask(() => runPythonWorker(targetPath, normalized));
     if (!payload.ok) {
       const error = new Error(payload.error || 'Phân tích ảnh thất bại');
       error.statusCode = 422;
@@ -72,10 +95,19 @@ const runPythonWorker = (imagePath, params) => new Promise((resolve, reject) => 
   ], {
     cwd: backendRoot,
     windowsHide: true,
+    env: {
+      ...process.env,
+      MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX || '2',
+      OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || '1',
+      OPENBLAS_NUM_THREADS: process.env.OPENBLAS_NUM_THREADS || '1',
+      MKL_NUM_THREADS: process.env.MKL_NUM_THREADS || '1',
+      NUMEXPR_NUM_THREADS: process.env.NUMEXPR_NUM_THREADS || '1',
+      OPENCV_OPENCL_RUNTIME: process.env.OPENCV_OPENCL_RUNTIME || 'disabled',
+    },
   });
 
-  let stdout = '';
-  let stderr = '';
+  const stdoutChunks = [];
+  const stderrChunks = [];
   let settled = false;
 
   const timer = setTimeout(() => {
@@ -87,11 +119,11 @@ const runPythonWorker = (imagePath, params) => new Promise((resolve, reject) => 
   }, PYTHON_TIMEOUT_MS);
 
   child.stdout.on('data', (chunk) => {
-    stdout += chunk.toString('utf8');
+    stdoutChunks.push(chunk);
   });
 
   child.stderr.on('data', (chunk) => {
-    stderr += chunk.toString('utf8');
+    stderrChunks.push(chunk);
   });
 
   child.on('error', (err) => {
@@ -103,10 +135,20 @@ const runPythonWorker = (imagePath, params) => new Promise((resolve, reject) => 
     reject(error);
   });
 
-  child.on('close', (code) => {
+  child.on('close', (code, signal) => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
+
+    const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+    const stderr = Buffer.concat(stderrChunks).toString('utf8');
+
+    if (signal === 'SIGKILL' || code === 137) {
+      const error = new Error('Máy chủ thiếu bộ nhớ khi xử lý ảnh. Vui lòng thử lại với ảnh nhỏ hơn.');
+      error.statusCode = 503;
+      reject(error);
+      return;
+    }
 
     try {
       const jsonStart = stdout.indexOf('{"ok"');

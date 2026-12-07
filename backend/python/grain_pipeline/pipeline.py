@@ -12,7 +12,7 @@ from .measure import calibration_factor, filter_and_measure, is_seed_instance, m
 from .preprocess import apply_light_preprocessing
 from .reference_marker import recover_reference_marker, reference_suggestion
 from .render import label_map_rgb, label_rgb, mask_rgb, overlay_rgb
-from .shadow_removal import apply_shadow_removal_step
+from .shadow_removal import apply_shadow_removal_step, encode_shadow_preview_base64
 from .yolo_segment import predict_instances
 
 
@@ -21,6 +21,12 @@ def analyze_image(image_path: Path, params: dict) -> dict:
     max_side = int_param(params, "maxSide")
     prepared = read_image(image_path, max_side)
     shadow_input, shadow_removed_rgb, shadow_removal_stats = apply_shadow_removal_step(prepared.rgb, params)
+    shadow_removed_b64 = (
+        encode_shadow_preview_base64(shadow_removed_rgb)
+        if shadow_removed_rgb is not None
+        else ""
+    )
+    del shadow_removed_rgb
     segment_input = apply_light_preprocessing(shadow_input, params)
 
     # ── Stage 1: YOLO-seg ONNX inference ────────────────────────────────────
@@ -190,11 +196,7 @@ def analyze_image(image_path: Path, params: dict) -> dict:
         "csv":                     measurements_csv(measurements),
         "original_png_base64":     original_png,
         "shadow_removal":          shadow_removal_stats,
-        "shadow_removed_png_base64": (
-            png_base64(shadow_removed_rgb)
-            if shadow_removed_rgb is not None
-            else ""
-        ),
+        "shadow_removed_png_base64": shadow_removed_b64,
         "preprocessed_png_base64": preprocessed_png,
         "overlay_png_base64":      png_base64(overlay),
         "sam_mask_png_base64":     "",
