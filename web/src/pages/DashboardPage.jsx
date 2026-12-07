@@ -92,6 +92,7 @@ export default function DashboardPage() {
   const [calibrationPreviewRequested, setCalibrationPreviewRequested] = useState(false);
   const [drawingCalibration, setDrawingCalibration] = useState(false);
   const [qcEditMode, setQcEditMode] = useState(false);
+  const [enableShadowRemoval, setEnableShadowRemoval] = useState(false);
   const [progress, setProgress] = useState(0);
   const [progressPhase, setProgressPhase] = useState('');
   const progressTimerRef = useRef(null);
@@ -281,6 +282,7 @@ export default function DashboardPage() {
 
       const formData = new FormData();
       formData.append('image', file);
+      formData.append('enableShadowRemoval', String(enableShadowRemoval));
 
       setProgress(50);
       setProgressPhase(text('Tiền xử lý và nhận dạng hạt', 'Preprocessing and detecting grains'));
@@ -421,6 +423,8 @@ export default function DashboardPage() {
     overlay: result?.overlay_png_base64,
     mask: result?.mask_png_base64,
     labels: result?.labels_png_base64,
+    original: result?.original_png_base64,
+    shadow_removed: result?.shadow_removed_png_base64,
     preprocessed: result?.preprocessed_png_base64 || result?.original_png_base64,
   };
   const activePreview = previewImages[previewMode] || result?.overlay_png_base64;
@@ -551,6 +555,8 @@ export default function DashboardPage() {
             progressPhase={progressPhase}
             qcEditMode={qcEditMode}
             onToggleQcEditMode={() => setQcEditMode((value) => !value)}
+            enableShadowRemoval={enableShadowRemoval}
+            onToggleShadowRemoval={setEnableShadowRemoval}
             onConfirmSuspect={handleConfirmSuspect}
             onDeleteSuspect={handleDeleteSuspect}
           />
@@ -702,7 +708,7 @@ const applyPostAnalysisCalibration = (result, reference) => {
 
 const renderQcPreviewsFromLabelMap = async (result) => {
   if (!result?.label_map_png_base64) return result;
-  const base64 = result.preprocessed_png_base64 || result.original_png_base64;
+  const base64 = result.preprocessed_png_base64 || result.shadow_removed_png_base64 || result.original_png_base64;
   if (!base64) return result;
 
   const [baseImage, labelMapImage] = await Promise.all([

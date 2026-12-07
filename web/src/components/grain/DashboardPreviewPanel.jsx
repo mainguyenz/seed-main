@@ -10,9 +10,11 @@ import {
   CircularProgress,
   Dialog,
   Divider,
+  FormControlLabel,
   IconButton,
   LinearProgress,
   Stack,
+  Switch,
   TextField,
   Tooltip,
   Typography,
@@ -167,6 +169,8 @@ export const DashboardPreviewPanel = ({
   progressPhase,
   qcEditMode,
   onToggleQcEditMode,
+  enableShadowRemoval = false,
+  onToggleShadowRemoval,
   onConfirmSuspect,
   onDeleteSuspect,
 }) => {
@@ -334,13 +338,22 @@ export const DashboardPreviewPanel = ({
                   </Button>
                 ))}
                 {result?.shadow_removed_png_base64 && (
-                  <Button
-                    size="small"
-                    variant={previewMode === "shadow_removed" ? "contained" : "outlined"}
-                    onClick={() => onPreviewModeChange("shadow_removed")}
-                  >
-                    {text("Ảnh xóa bóng", "No Shadow")}
-                  </Button>
+                  <>
+                    <Button
+                      size="small"
+                      variant={previewMode === "original" ? "contained" : "outlined"}
+                      onClick={() => onPreviewModeChange("original")}
+                    >
+                      {text("Ảnh gốc", "Original")}
+                    </Button>
+                    <Button
+                      size="small"
+                      variant={previewMode === "shadow_removed" ? "contained" : "outlined"}
+                      onClick={() => onPreviewModeChange("shadow_removed")}
+                    >
+                      {text("Ảnh xóa bóng", "No Shadow")}
+                    </Button>
+                  </>
                 )}
                 <Stack direction="row" spacing={0.5} alignItems="center">
                   <Button
@@ -841,6 +854,51 @@ export const DashboardPreviewPanel = ({
                   : text("Chạy xử lý", "Run analysis")}
             </Button>
           </Stack>
+
+          {typeof onToggleShadowRemoval === "function" && (
+            <Stack
+              direction="row"
+              spacing={1}
+              alignItems="center"
+              flexWrap="wrap"
+              sx={{ mt: 1.25 }}
+            >
+              <FormControlLabel
+                control={
+                  <Switch
+                    size="small"
+                    checked={Boolean(enableShadowRemoval)}
+                    disabled={processing}
+                    onChange={(event) => onToggleShadowRemoval(event.target.checked)}
+                  />
+                }
+                label={
+                  <Typography variant="body2" fontWeight={600}>
+                    {text("Xóa bóng tự động", "Auto shadow removal")}
+                  </Typography>
+                }
+                sx={{ mr: 0 }}
+              />
+              {result?.shadow_removal?.enabled && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color={result.shadow_removal.applied ? "success" : "default"}
+                  label={
+                    result.shadow_removal.applied
+                      ? text(
+                          `Đã xóa bóng (${result.shadow_removal.shadow_pct}%)`,
+                          `Shadow removed (${result.shadow_removal.shadow_pct}%)`,
+                        )
+                      : text(
+                          `Không có bóng (${result.shadow_removal.shadow_pct}%)`,
+                          `No shadow (${result.shadow_removal.shadow_pct}%)`,
+                        )
+                  }
+                />
+              )}
+            </Stack>
+          )}
 
           {processing && (
             <Box sx={{ width: "100%", mt: 2.5 }}>
